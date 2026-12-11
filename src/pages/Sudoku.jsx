@@ -1,375 +1,555 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import "bootstrap/dist/css/bootstrap.min.css";
 import "bootstrap-icons/font/bootstrap-icons.css";
 import "../page_css/Sudoku.css";
+import {
+  createEmptyNoteGrid,
+  cloneGrid,
+  cloneNoteGrid,
+  generatePuzzle,
+  isBoardSolved,
+  getRemainingCounts,
+  clearRelatedNotes,
+} from "../utils/sudokuEngine";
+import SudokuHeader from "../components/SudokuHeader";
+import StatusBar from "../components/StatusBar";
+import SudokuBoard from "../components/SudokuBoard";
+import ControlPanel from "../components/ControlPanel";
+import SudokuModals from "../components/SudokuModals";
+
+const GAME_STORAGE_KEY = "sudoku_platform_save_v1";
+const STATS_STORAGE_KEY = "sudoku_platform_stats_v1";
+const THEME_STORAGE_KEY = "sudoku_platform_theme_v1";
+const MAX_MISTAKES = 3;
+const MAX_HINTS = 3;
+
+const DEFAULT_STATS = {
+  gamesPlayed: 0,
+  gamesWon: 0,
+  currentStreak: 0,
+  bestStreak: 0,
+  bestTimes: { easy: null, medium: null, hard: null, expert: null },
+};
+
+const loadSavedGame = () => {
+  try {
+    const raw = localStorage.getItem(GAME_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      Array.isArray(parsed.grid) &&
+      Array.isArray(parsed.solution) &&
+      Array.isArray(parsed.initialPuzzle)
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+};
+
+const loadStats = () => {
+  try {
+    const raw = localStorage.getItem(STATS_STORAGE_KEY);
+    return raw ? { ...DEFAULT_STATS, ...JSON.parse(raw) } : DEFAULT_STATS;
+  } catch {
+    return DEFAULT_STATS;
+  }
+};
+
+const formatTime = (seconds) => {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins.toString().padStart(2, "0")}:${secs
+    .toString()
+    .padStart(2, "0")}`;
+};
 
 function Sudoku() {
-  const createInitialGrid = () => {
-    return [
-      [5, 3, 0, 0, 7, 0, 0, 0, 0],
-      [6, 0, 0, 1, 9, 5, 0, 0, 0],
-      [0, 9, 8, 0, 0, 0, 0, 6, 0],
-      [8, 0, 0, 0, 6, 0, 0, 0, 3],
-      [4, 0, 0, 8, 0, 3, 0, 0, 1],
-      [7, 0, 0, 0, 2, 0, 0, 0, 6],
-      [0, 6, 0, 0, 0, 0, 2, 8, 0],
-      [0, 0, 0, 4, 1, 9, 0, 0, 5],
-      [0, 0, 0, 0, 8, 0, 0, 7, 9],
-    ];
-  };
-
-  const [grid, setGrid] = useState(createInitialGrid());
-  const [selectedCell, setSelectedCell] = useState({ row: null, col: null });
-  const [initialPuzzle, setInitialPuzzle] = useState(createInitialGrid());
-  const [timer, setTimer] = useState(0);
-  const [isActive, setIsActive] = useState(false);
-  const [mistakes, setMistakes] = useState(0);
-  const [notes, setNotes] = useState(false);
-  const [noteGrid, setNoteGrid] = useState(
-    Array(9)
-      .fill()
-      .map(() =>
-        Array(9)
-          .fill()
-          .map(() => []),
-      ),
+  const savedGame = useMemo(() => loadSavedGame(), []);
+  const initialGenerated = useMemo(
+    () => (savedGame ? null : generatePuzzle("medium")),
+    [savedGame]
   );
-  const [history, setHistory] = useState([createInitialGrid()]);
-  const [currentStep, setCurrentStep] = useState(0);
+
+  const [difficulty, setDifficulty] = useState(
+    savedGame?.difficulty || "medium"
+  );
+  const [initialPuzzle, setInitialPuzzle] = useState(
+    savedGame ? savedGame.initialPuzzle : initialGenerated.puzzle
+  );
+  const [solution, setSolution] = useState(
+    savedGame ? savedGame.solution : initialGenerated.solution
+  );
+  const [grid, setGrid] = useState(
+    savedGame ? savedGame.grid : cloneGrid(initialGenerated.puzzle)
+  );
+  const [noteGrid, setNoteGrid] = useState(
+    savedGame?.noteGrid || createEmptyNoteGrid()
+  );
+  const [history, setHistory] = useState(
+    savedGame?.history || [
+      {
+        grid: cloneGrid(savedGame ? savedGame.grid : initialGenerated.puzzle),
+        noteGrid: savedGame?.noteGrid || createEmptyNoteGrid(),
+      },
+    ]
+  );
+  const [currentStep, setCurrentStep] = useState(savedGame?.currentStep || 0);
+
+  const [selectedCell, setSelectedCell] = useState({ row: null, col: null });
+  const [timer, setTimer] = useState(savedGame?.timer || 0);
+  const [isPaused, setIsPaused] = useState(false);
+  const [mistakes, setMistakes] = useState(savedGame?.mistakes || 0);
+  const [mistakeLimitEnabled, setMistakeLimitEnabled] = useState(true);
+  const [hintsLeft, setHintsLeft] = useState(
+    savedGame?.hintsLeft ?? MAX_HINTS
+  );
+  const [notesMode, setNotesMode] = useState(false);
+  const [gameStatus, setGameStatus] = useState(
+    savedGame?.gameStatus || "playing"
+  );
+  const [lastPlacedCell, setLastPlacedCell] = useState(null);
+
+  const [stats, setStats] = useState(loadStats);
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem(THEME_STORAGE_KEY) || "light";
+    } catch {
+      return "light";
+    }
+  });
+  const [activeModal, setActiveModal] = useState(null);
 
   useEffect(() => {
-    let interval = null;
-    if (isActive) {
-      interval = setInterval(() => {
-        setTimer((timer) => timer + 1);
-      }, 1000);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
     }
+  }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        GAME_STORAGE_KEY,
+        JSON.stringify({
+          difficulty,
+          initialPuzzle,
+          solution,
+          grid,
+          noteGrid,
+          history: history.slice(-40),
+          currentStep: Math.min(currentStep, 39),
+          timer,
+          mistakes,
+          hintsLeft,
+          gameStatus,
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }, [
+    difficulty,
+    initialPuzzle,
+    solution,
+    grid,
+    noteGrid,
+    history,
+    currentStep,
+    timer,
+    mistakes,
+    hintsLeft,
+    gameStatus,
+  ]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
+    } catch {
+      // ignore
+    }
+  }, [stats]);
+
+  useEffect(() => {
+    if (isPaused || gameStatus !== "playing") return;
+    const interval = setInterval(() => setTimer((t) => t + 1), 1000);
     return () => clearInterval(interval);
-  }, [isActive]);
+  }, [isPaused, gameStatus]);
 
-  const formatTime = (seconds) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
-  };
+  const remainingCounts = useMemo(() => getRemainingCounts(grid), [grid]);
 
-  const isValidMove = (row, col, value) => {
-    for (let c = 0; c < 9; c++) {
-      if (c !== col && grid[row][c] === value) return false;
-    }
-    for (let r = 0; r < 9; r++) {
-      if (r !== row && grid[r][col] === value) return false;
-    }
-    const boxRow = Math.floor(row / 3) * 3;
-    const boxCol = Math.floor(col / 3) * 3;
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 3; c++) {
-        if (
-          boxRow + r !== row &&
-          boxCol + c !== col &&
-          grid[boxRow + r][boxCol + c] === value
-        ) {
-          return false;
+  const pushHistory = useCallback(
+    (nextGrid, nextNoteGrid) => {
+      const sliced = history.slice(0, currentStep + 1);
+      sliced.push({
+        grid: cloneGrid(nextGrid),
+        noteGrid: cloneNoteGrid(nextNoteGrid),
+      });
+      setHistory(sliced);
+      setCurrentStep(sliced.length - 1);
+    },
+    [history, currentStep]
+  );
+
+  const recordWin = useCallback((finalTime, diffKey) => {
+    setStats((prev) => {
+      const nextStreak = prev.currentStreak + 1;
+      const prevBest = prev.bestTimes?.[diffKey];
+      const nextBest =
+        prevBest === null || prevBest === undefined
+          ? finalTime
+          : Math.min(prevBest, finalTime);
+      return {
+        gamesPlayed: prev.gamesPlayed + 1,
+        gamesWon: prev.gamesWon + 1,
+        currentStreak: nextStreak,
+        bestStreak: Math.max(prev.bestStreak, nextStreak),
+        bestTimes: { ...prev.bestTimes, [diffKey]: nextBest },
+      };
+    });
+  }, []);
+
+  const startNewGame = useCallback(
+    (targetDiff = difficulty) => {
+      const { puzzle, solution: nextSol } = generatePuzzle(targetDiff);
+      const freshNotes = createEmptyNoteGrid();
+      setDifficulty(targetDiff);
+      setInitialPuzzle(puzzle);
+      setSolution(nextSol);
+      setGrid(cloneGrid(puzzle));
+      setNoteGrid(freshNotes);
+      setHistory([{ grid: cloneGrid(puzzle), noteGrid: freshNotes }]);
+      setCurrentStep(0);
+      setSelectedCell({ row: null, col: null });
+      setTimer(0);
+      setIsPaused(false);
+      setMistakes(0);
+      setMistakeLimitEnabled(true);
+      setHintsLeft(MAX_HINTS);
+      setGameStatus("playing");
+      setLastPlacedCell(null);
+    },
+    [difficulty]
+  );
+
+  const handlePlaceNumber = useCallback(
+    (row, col, num) => {
+      if (gameStatus !== "playing" || isPaused) return;
+      if (row === null || col === null) return;
+      if (initialPuzzle[row][col] !== 0) return;
+
+      if (notesMode) {
+        if (grid[row][col] !== 0) return;
+        const nextNotes = cloneNoteGrid(noteGrid);
+        if (num === 0) {
+          nextNotes[row][col] = [];
+        } else if (nextNotes[row][col].includes(num)) {
+          nextNotes[row][col] = nextNotes[row][col].filter((n) => n !== num);
+        } else {
+          nextNotes[row][col] = [...nextNotes[row][col], num].sort(
+            (a, b) => a - b
+          );
+        }
+        setNoteGrid(nextNotes);
+        pushHistory(grid, nextNotes);
+        return;
+      }
+
+      if (grid[row][col] === num) return;
+
+      const nextGrid = cloneGrid(grid);
+      nextGrid[row][col] = num;
+
+      let nextNotes = cloneNoteGrid(noteGrid);
+      if (num !== 0 && num === solution[row][col]) {
+        nextNotes = clearRelatedNotes(nextNotes, row, col, num);
+      } else if (num !== 0) {
+        nextNotes[row][col] = [];
+      }
+
+      setGrid(nextGrid);
+      setNoteGrid(nextNotes);
+      pushHistory(nextGrid, nextNotes);
+      setLastPlacedCell({ row, col, key: Date.now() });
+
+      if (num !== 0 && num !== solution[row][col]) {
+        const nextMistakes = mistakes + 1;
+        setMistakes(nextMistakes);
+        if (mistakeLimitEnabled && nextMistakes >= MAX_MISTAKES) {
+          setGameStatus("lost");
+          setStats((prev) => ({
+            ...prev,
+            gamesPlayed: prev.gamesPlayed + 1,
+            currentStreak: 0,
+          }));
+          return;
         }
       }
-    }
-    return true;
-  };
 
-  const handleCellChange = (row, col, value) => {
-  if (initialPuzzle[row][col] !== 0) return;
-  const num = value === "" ? 0 : parseInt(value);
-  if (value === "" || (num >= 1 && num <= 9)) {
-    const newGrid = grid.map(row => [...row]); 
-    newGrid[row][col] = num;
-    if (grid[row][col] !== num) {
-      const newHistory = history.slice(0, currentStep + 1);
-      newHistory.push(newGrid);
-      setHistory(newHistory);
-      setCurrentStep(currentStep + 1);
-      setGrid(newGrid);
-      if (num !== 0 && !isValidMove(row, col, num)) {
-        setMistakes(mistakes + 1);
+      if (isBoardSolved(nextGrid, solution)) {
+        setGameStatus("won");
+        recordWin(timer, difficulty);
       }
-      if (!isActive) {
-        setIsActive(true);
-      }
+    },
+    [
+      gameStatus,
+      isPaused,
+      initialPuzzle,
+      notesMode,
+      grid,
+      noteGrid,
+      solution,
+      mistakes,
+      mistakeLimitEnabled,
+      pushHistory,
+      recordWin,
+      timer,
+      difficulty,
+    ]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (currentStep > 0 && gameStatus === "playing" && !isPaused) {
+      const prevStep = currentStep - 1;
+      setCurrentStep(prevStep);
+      setGrid(cloneGrid(history[prevStep].grid));
+      setNoteGrid(cloneNoteGrid(history[prevStep].noteGrid));
     }
-  }
-};
+  }, [currentStep, gameStatus, isPaused, history]);
 
-  const handleUndo = () => {
-  if (currentStep > 0) {
-    const previousStep = currentStep - 1;
-    setCurrentStep(previousStep);
-    setGrid(history[previousStep]);
-    setNoteGrid(Array(9).fill().map(() => Array(9).fill().map(() => [])));
-  }
-};
+  const handleRedo = useCallback(() => {
+    if (
+      currentStep < history.length - 1 &&
+      gameStatus === "playing" &&
+      !isPaused
+    ) {
+      const nextStep = currentStep + 1;
+      setCurrentStep(nextStep);
+      setGrid(cloneGrid(history[nextStep].grid));
+      setNoteGrid(cloneNoteGrid(history[nextStep].noteGrid));
+    }
+  }, [currentStep, history, gameStatus, isPaused]);
 
-  const handleRedo = () => {
-  if (currentStep < history.length - 1) {
-    const nextStep = currentStep + 1;
-    setCurrentStep(nextStep);
-    setGrid(history[nextStep]);
-    setNoteGrid(Array(9).fill().map(() => Array(9).fill().map(() => [])));
-  }
-};
+  const handleHint = useCallback(() => {
+    if (gameStatus !== "playing" || isPaused || hintsLeft <= 0) return;
 
-  const handleNoteToggle = (row, col, num) => {
-    const newNoteGrid = [...noteGrid];
-    if (newNoteGrid[row][col].includes(num)) {
-      newNoteGrid[row][col] = newNoteGrid[row][col].filter((n) => n !== num);
+    let target = null;
+    if (
+      selectedCell.row !== null &&
+      selectedCell.col !== null &&
+      grid[selectedCell.row][selectedCell.col] !==
+        solution[selectedCell.row][selectedCell.col]
+    ) {
+      target = [selectedCell.row, selectedCell.col];
     } else {
-      newNoteGrid[row][col] = [...newNoteGrid[row][col], num].sort();
-    }
-    setNoteGrid(newNoteGrid);
-  };
-
-  const isPuzzleSolved = () => {
-    for (let r = 0; r < 9; r++) {
-      for (let c = 0; c < 9; c++) {
-        if (grid[r][c] === 0) return false;
-        if (!isValidMove(r, c, grid[r][c])) return false;
+      const candidates = [];
+      for (let r = 0; r < 9; r++) {
+        for (let c = 0; c < 9; c++) {
+          if (grid[r][c] !== solution[r][c]) candidates.push([r, c]);
+        }
       }
+      if (candidates.length === 0) return;
+      target = candidates[Math.floor(Math.random() * candidates.length)];
     }
-    return true;
-  };
 
-  const newGame = (diff) => {
-    setDifficulty(diff);
-    const newGrid = createInitialGrid();
-    setGrid(newGrid);
-    setInitialPuzzle(createInitialGrid());
-    setHistory([newGrid]);
-    setCurrentStep(0);
-    setTimer(0);
-    setIsActive(false);
-    setMistakes(0);
-    setNoteGrid(
-      Array(9)
-        .fill()
-        .map(() =>
-          Array(9)
-            .fill()
-            .map(() => []),
-        ),
-    );
-    setSelectedCell({ row: null, col: null });
-  };
+    const [r, c] = target;
+    const correctNum = solution[r][c];
+    const nextGrid = cloneGrid(grid);
+    nextGrid[r][c] = correctNum;
+    const nextNotes = clearRelatedNotes(noteGrid, r, c, correctNum);
 
-  const checkSolution = () => {
-    if (isPuzzleSolved()) {
-      alert("Congratulations! You solved the puzzle!");
-      setIsActive(false);
-    } else {
-      alert("Puzzle is not solved yet. Keep trying!");
-    }
-  };
+    setGrid(nextGrid);
+    setNoteGrid(nextNotes);
+    setSelectedCell({ row: r, col: c });
+    setHintsLeft((h) => h - 1);
+    pushHistory(nextGrid, nextNotes);
+    setLastPlacedCell({ row: r, col: c, key: Date.now() });
 
-  const getCellClassName = (row, col) => {
-    let className = "sudoku-cell";
-    if (col % 3 === 2 && col !== 8) className += " right-border";
-    if (row % 3 === 2 && row !== 8) className += " bottom-border";
-    if (selectedCell.row === row && selectedCell.col === col) {
-      className += " selected-cell";
+    if (isBoardSolved(nextGrid, solution)) {
+      setGameStatus("won");
+      recordWin(timer, difficulty);
     }
-    if (initialPuzzle[row][col] !== 0) {
-      className += " initial-cell";
-    }
-    if (grid[row][col] !== 0 && !isValidMove(row, col, grid[row][col])) {
-      className += " invalid-cell";
-    }
-    return className;
-  };
+  }, [
+    gameStatus,
+    isPaused,
+    hintsLeft,
+    selectedCell,
+    grid,
+    solution,
+    noteGrid,
+    pushHistory,
+    recordWin,
+    timer,
+    difficulty,
+  ]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (activeModal) {
+        if (e.key === "Escape") setActiveModal(null);
+        return;
+      }
+
+      if (e.key === "p" || e.key === "P") {
+        if (gameStatus === "playing") setIsPaused((p) => !p);
+        return;
+      }
+
+      if (isPaused || gameStatus !== "playing") return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      if (e.key === "n" || e.key === "N") {
+        setNotesMode((n) => !n);
+        return;
+      }
+
+      if (
+        ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)
+      ) {
+        e.preventDefault();
+        setSelectedCell((prev) => {
+          const r = prev.row === null ? 0 : prev.row;
+          const c = prev.col === null ? 0 : prev.col;
+          if (e.key === "ArrowUp") return { row: (r + 8) % 9, col: c };
+          if (e.key === "ArrowDown") return { row: (r + 1) % 9, col: c };
+          if (e.key === "ArrowLeft") return { row: r, col: (c + 8) % 9 };
+          if (e.key === "ArrowRight") return { row: r, col: (c + 1) % 9 };
+          return prev;
+        });
+        return;
+      }
+
+      if (selectedCell.row !== null && selectedCell.col !== null) {
+        if (e.key >= "1" && e.key <= "9") {
+          handlePlaceNumber(
+            selectedCell.row,
+            selectedCell.col,
+            parseInt(e.key, 10)
+          );
+        } else if (
+          e.key === "Backspace" ||
+          e.key === "Delete" ||
+          e.key === "0"
+        ) {
+          handlePlaceNumber(selectedCell.row, selectedCell.col, 0);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeModal,
+    gameStatus,
+    isPaused,
+    selectedCell,
+    handlePlaceNumber,
+    handleUndo,
+    handleRedo,
+  ]);
+
+  const selectedValue =
+    selectedCell.row !== null && selectedCell.col !== null
+      ? grid[selectedCell.row][selectedCell.col]
+      : 0;
 
   return (
-    <div className="sudoku-container">
-      <div className="container-fluid">
-        <div className="text-center mb-1">
-          <h1 className="sudoku-title">SUDOKU</h1>
-        </div>
-        <div className="game-controls">
-          <div className="d-flex justify-content-between align-items-center flex-wrap">
-            <div className="difficulty-buttons mb-1 mb-sm-0">
-              <button
-                className="btn btn-sm btn-primary me-2"
-                onClick={handleUndo}
-                disabled={currentStep === 0}
-              >
-                <i className="bi bi-arrow-counterclockwise me-1"></i>Undo
-              </button>
-              <button
-                className="btn btn-sm btn-primary"
-                onClick={handleRedo}
-                disabled={currentStep === history.length - 1}
-              >
-                <i className="bi bi-arrow-clockwise me-1"></i>Redo
-              </button>
-            </div>
+    <div className={`sudoku-app theme-${theme}`}>
+      <div className="sudoku-shell">
+        <SudokuHeader
+          theme={theme}
+          onToggleTheme={() =>
+            setTheme((t) => (t === "light" ? "dark" : "light"))
+          }
+          onOpenModal={setActiveModal}
+        />
 
-            <div className="game-stats">
-              <span className="badge bg-primary me-3">
-                <i className="bi bi-clock"></i> {formatTime(timer)}
-              </span>
-              <span className="badge bg-danger">
-                <i className="bi bi-exclamation-triangle"></i> {mistakes}
-              </span>
-            </div>
+        <StatusBar
+          difficulty={difficulty}
+          onSelectDifficulty={startNewGame}
+          mistakes={mistakes}
+          maxMistakes={MAX_MISTAKES}
+          mistakeLimitEnabled={mistakeLimitEnabled}
+          timer={timer}
+          formatTime={formatTime}
+          isPaused={isPaused}
+          gameStatus={gameStatus}
+          onTogglePause={() =>
+            gameStatus === "playing" && setIsPaused((p) => !p)
+          }
+        />
 
-            <div className="game-actions">
-              <button
-                className={`btn ${notes ? "btn-warning" : "btn-outline-secondary"}`}
-                onClick={() => setNotes(!notes)}
-              >
-                <i
-                  className={`bi ${notes ? "bi-pencil-fill" : "bi-pencil"}`}
-                ></i>
-                {notes ? " Notes On" : " Notes"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <main className="game-workspace">
+          <SudokuBoard
+            grid={grid}
+            noteGrid={noteGrid}
+            initialPuzzle={initialPuzzle}
+            solution={solution}
+            selectedCell={selectedCell}
+            selectedValue={selectedValue}
+            lastPlacedCell={lastPlacedCell}
+            isPaused={isPaused}
+            gameStatus={gameStatus}
+            difficulty={difficulty}
+            timer={timer}
+            mistakes={mistakes}
+            maxMistakes={MAX_MISTAKES}
+            formatTime={formatTime}
+            onSelectCell={setSelectedCell}
+            onResume={() => setIsPaused(false)}
+            onNewGame={() => startNewGame(difficulty)}
+            onContinueAnyway={() => {
+              setMistakeLimitEnabled(false);
+              setGameStatus("playing");
+            }}
+          />
 
-        <div className="game-main-layout">
-          <div className="sudoku-grid-container">
-            <div className="sudoku-grid">
-              <table className="sudoku-table">
-                <tbody>
-                  {grid.map((row, rowIndex) => (
-                    <tr key={rowIndex}>
-                      {row.map((cell, colIndex) => (
-                        <td
-                          key={`${rowIndex}-${colIndex}`}
-                          className={getCellClassName(rowIndex, colIndex)}
-                          onClick={() =>
-                            setSelectedCell({ row: rowIndex, col: colIndex })
-                          }
-                        >
-                          {notes &&
-                          initialPuzzle[rowIndex][colIndex] === 0 &&
-                          grid[rowIndex][colIndex] === 0 &&
-                          noteGrid[rowIndex][colIndex].length > 0 ? (
-                            <div className="note-cells">
-                              {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => (
-                                <span key={num} className="note-cell">
-                                  {noteGrid[rowIndex][colIndex].includes(num)
-                                    ? num
-                                    : ""}
-                                </span>
-                              ))}
-                            </div>
-                          ) : (
-                            <input
-                              type="text"
-                              className="cell-input"
-                              value={cell === 0 ? "" : cell}
-                              onChange={(e) => {
-                                if (
-                                  notes &&
-                                  initialPuzzle[rowIndex][colIndex] === 0
-                                ) {
-                                  const num = parseInt(e.target.value);
-                                  if (e.target.value && num >= 1 && num <= 9) {
-                                    handleNoteToggle(rowIndex, colIndex, num);
-                                  }
-                                } else {
-                                  handleCellChange(
-                                    rowIndex,
-                                    colIndex,
-                                    e.target.value,
-                                  );
-                                }
-                              }}
-                              maxLength="1"
-                              readOnly={initialPuzzle[rowIndex][colIndex] !== 0}
-                            />
-                          )}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div className="number-pad-container">
-            <div className="number-pad-title">
-              {notes ? "NOTES" : "NUMBERS"}
-            </div>
-            <div className="number-pad">
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => (
-                <button
-                  key={num}
-                  className="number-btn"
-                  onClick={() => {
-                    if (
-                      selectedCell.row !== null &&
-                      selectedCell.col !== null
-                    ) {
-                      if (notes) {
-                        handleNoteToggle(
-                          selectedCell.row,
-                          selectedCell.col,
-                          num,
-                        );
-                      } else {
-                        handleCellChange(
-                          selectedCell.row,
-                          selectedCell.col,
-                          num,
-                        );
-                      }
-                    }
-                  }}
-                >
-                  {num}
-                </button>
-              ))}
-            </div>
-            <div className="delete-btn-container">
-              <button
-                className="delete-btn"
-                onClick={() => {
-                  if (selectedCell.row !== null && selectedCell.col !== null) {
-                    if (notes) {
-                      setNoteGrid((prev) => {
-                        const newGrid = [...prev];
-                        newGrid[selectedCell.row][selectedCell.col] = [];
-                        return newGrid;
-                      });
-                    } else {
-                      handleCellChange(selectedCell.row, selectedCell.col, "");
-                    }
-                  }
-                }}
-              >
-                <span className="delete-icon">⌫</span> Clear
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="footer-controls">
-          <button
-            className="btn btn-outline-light"
-            onClick={() => newGame(difficulty)}
-          >
-            <i className="bi bi-plus-circle me-2"></i>New Game
-          </button>
-          <button
-            className="btn btn-outline-light"
-            onClick={() => setIsActive(!isActive)}
-          >
-            <i className={`bi ${isActive ? "bi-pause" : "bi-play"} me-2`}></i>
-            {isActive ? "Pause" : "Resume"}
-          </button>
-          <button className="btn btn-outline-light" onClick={checkSolution}>
-            <i className="bi bi-check-circle me-2"></i>Check
-          </button>
-        </div>
+          <ControlPanel
+            canUndo={currentStep > 0}
+            canRedo={currentStep < history.length - 1}
+            hasSelection={selectedCell.row !== null}
+            notesMode={notesMode}
+            hintsLeft={hintsLeft}
+            isPaused={isPaused}
+            gameStatus={gameStatus}
+            remainingCounts={remainingCounts}
+            selectedValue={selectedValue}
+            difficulty={difficulty}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onErase={() =>
+              handlePlaceNumber(selectedCell.row, selectedCell.col, 0)
+            }
+            onToggleNotes={() => setNotesMode((n) => !n)}
+            onHint={handleHint}
+            onNumberClick={(num) =>
+              handlePlaceNumber(selectedCell.row, selectedCell.col, num)
+            }
+            onNewGame={() => startNewGame(difficulty)}
+          />
+        </main>
       </div>
+
+      <SudokuModals
+        activeModal={activeModal}
+        stats={stats}
+        formatTime={formatTime}
+        onClose={() => setActiveModal(null)}
+      />
     </div>
   );
 }

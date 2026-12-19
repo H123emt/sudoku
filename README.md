@@ -1,12 +1,49 @@
 # React + Vite
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+🧩 Sudoku Game
 
-Currently, two official plugins are available:
+A modern, responsive, and interactive Sudoku puzzle web application built with React.js and styled with Tailwind CSS. Challenge your logic with classic 9×9 grid gameplay, real-time input validation, and clean UI controls.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+✨ Features
 
-## Expanding the ESLint configuration
+• Classic 9×9 Gameplay: Standard Sudoku rules—every row, column, and 3×3 sub-grid must contain the digits 1 through 9 without repetition.
+• Real-Time Validation: Instant visual feedback highlighting conflicting numbers in the same row, column, or 3×3 box.
+• Interactive Controls:
+	• Click or use keyboard number keys (1–9) to fill cells.
+	• Erase / Clear option to remove numbers from editable cells.
+	• Hint / Auto-Solve functionality to assist when stuck or reveal the final solution.
+	• Reset / New Game controls to clear current progress or start a fresh puzzle.
+• Responsive Design: Fully optimized layout for desktop, tablet, and mobile screens using Tailwind CSS.
 
-If you are developing a production application, we recommend using TypeScript and enable type-aware lint rules. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+🛠️ Tech Stack
+
+• Frontend Framework: React.js (Functional Components & Hooks)
+• Languages: JavaScript (ES6+), HTML5, CSS3
+• Styling: Tailwind CSS
+
+🚀 Getting Started
+
+Follow these steps to run the project locally on your machine:
+
+1. Clone the Repository
+
+bash
+git clone https://github.com/your-username/sudoku-game.git
+cd sudoku
+
+2. Install Dependencies
+
+npm install
+
+3. Start the Development Server
+
+npm run dev
+Open the local URL shown in your terminal (http://localhost:5173) to play the game.
+
+
+🎯 How to Play
+
+1. Click on any empty cell on the 9×9 board.
+2. Enter a number from 1 to 9 using your keyboard or the on-screen number pad.
+3. Ensure no number is repeated in the same row, column, or 3×3 grid.
+4. Complete the entire board without conflicts to win!
